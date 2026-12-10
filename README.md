@@ -40,24 +40,24 @@ The CIM bridges **I-Bus (`33.333 kbps` SWCAN)** and **P-Bus (`500 kbps` High-Spe
 | **MCU** | **Renesas M16C/6N4** (16-bit Little-Endian, `256 KB` flash `0xC0000`–`0xFFFFF`, dual hardware CAN) |
 | **Software Revision** | **`12842079 AA`** (MY06 Standard All) |
 | **VNMF Node ID** | `0x01` (`0x621` heartbeat on I-Bus) |
-| **GMLAN Diagnostics** | Physical RX **`0x241`** → USDT **`0x641`**, UUDT **`0x541`**; Functional **`0x101`** |
+| **GMLAN Diagnostics** | **P-Bus:** RX **`0x245`** → USDT **`0x645`**, UUDT **`0x545`**; **I-Bus:** RX **`0x241`** → USDT **`0x641`**, UUDT **`0x541`**; Functional **`0x101`** (`FE 01 ...`) |
 
 ---
 
 ## 2. MCU Architecture & Memory Map (`12842079 AA`)
 
-On the Renesas `M16C/6N4`, 11-bit CAN IDs in descriptor tables are encoded across two mailbox bytes:
+On the Renesas `M16C/6N4`, 11-bit CAN IDs in descriptor tables are stored as Little-Endian 2-byte mailbox words (`[b0, b1]`):
 
 ```text
-CAN_ID = (SID0 << 6) | (SID1 & 0x3F)
+CAN_ID = ((b[1] & 0x1F) << 6) | (b[0] & 0x3F)
 ```
 
 | Region | Address Range | Contents |
 | :--- | :--- | :--- |
 | **Application Flash** | `0x0D0000`–`0x0FBDFF` | Contiguous `179,712 B` M16C/6N4 region |
-| **CAN Table 2 (TX)** | `0x0D02A4`–`0x0D033A` | Secondary I-Bus/P-Bus TX IDs (`0x388`, `0x290`, `0x320`, etc.) + 16-bit LE RAM ptrs (`0x0D0311`) |
-| **CAN Table 1 (TX)** | `0x0D05A2`–`0x0D0616` | Primary gateway/SAS TX IDs (`0x060`, `0x108`, `0x130`, `0x140`, `0x2B0`), DLCs (`0x0D05CE`), RAM ptrs (`0x0D05E8`) |
-| **CAN RX Table** | `0x0D0782`–`0x0D0836` | Dual-bus RX IDs (`0x241`, `0x300`, `0x310`, etc.) + DLCs (`0x0D07C9`) |
+| **CAN Table 2 (P-Bus)** | `0x0D01E4`–`0x0D033A` | P-Bus TX IDs (`0x0D01E4`: `0x745`, `0x545`, `0x645`, ...) & P-Bus RX IDs (`0x0D02A3`: `0x245`, `0x101`, `0x320`, ...) + LE RAM ptrs (`0x0D0311`) |
+| **CAN Table 1 (I-Bus TX)** | `0x0D059D`–`0x0D0616` | Primary I-Bus TX IDs (`0x541`, `0x641`, `0x741`, `0x060`, `0x108`, `0x140`, ...) + DLCs (`0x0D05CE`) + RAM ptrs (`0x0D05E8`) |
+| **CAN RX Table (I-Bus)** | `0x0D078B`–`0x0D0836` | I-Bus RX IDs (`0x241`, `0x101`, `0x300`, `0x310`, ...) + DLCs (`0x0D07C9`) |
 | **Module Metadata** | `0x0D1DC5`–`0x0D1DEF` | ASCII module identification tags (`CIM`, `DELPH0400`, `28186904 11`) |
 | **CAN Driver Callbacks** | `0x0D1F1D`–`0x0D25FF` | Dual 16-entry 32-bit LE channel callbacks (`0x0D1F1D`) + M16C mailbox driver |
 | **SAS Byte-Swap Helper** | `0x0D5064`–`0x0D506D` | Shared LE-to-BE 16-bit swapper used by `0x130` (`0x0D53B2`–`0x0D54A0`) |
@@ -82,7 +82,7 @@ CAN_ID = (SID0 << 6) | (SID1 & 0x3F)
 | `0x220` | I-Bus | 8 | `0x0826` | Steering-wheel angle & comfort gateway status | `10 00 00 00 00 00 00 00` |
 | **`0x2B0`** | P-Bus | 2 | `0x0824` | **Cruise Control Stalk** (`b0[7]` ON/OFF, `b0[6:4]` Set/Res/Cancel enum) | `80 00` |
 | `0x410` | I-Bus | 5 | `0x081F` | Vehicle configuration broadcast | `00 00 00 00 00` |
-| **`0x541`** | I-Bus | 8 | `0x07F9` | **GMLAN UUDT Diagnostic Stream** (DTCs & DPIDs) | `81 00 00 00 7E 00 00 00` |
+| **`0x541`** | I-Bus | 8 | `0x07F9` | **GMLAN UUDT Diagnostic Stream** (DTCs & DPIDs, replies to `0x241`) | `81 00 00 00 7E 00 00 00` |
 | `0x6B0` / `0x710` | Dual | 2 / 8 | `0x081D` | Gateway calibration & extended status frames | `00 00` |
 
 ### 3.2 Column, P-Bus & Secondary Transmit Matrix (`0x0D02A4`)
@@ -98,18 +98,22 @@ CAN_ID = (SID0 << 6) | (SID1 & 0x3F)
 | `0x320` | I-Bus | 6 | Key-in / central-lock coordination status | `02 00 00 00 00 00` |
 | `0x330` | P-Bus | 1–2 | Bridged ACC `0x400` A/C compressor & fan request (to Trionic 8) | `00` |
 | **`0x388`** | P-Bus | 6–8 | **Shifter Gate & Sentronic Mode Status** (to Trionic 8 & TCM) | `00 00 00 80 00 00` |
+| **`0x545`** | P-Bus | 8 | **GMLAN UUDT Diagnostic Stream** (P-Bus DTCs & DPIDs, replies to `0x245`) | `81 00 00 00 7E 00 00 00` |
 | **`0x621`** | I-Bus | 8 | **VNMF Network Management Heartbeat** — Node `0x01` (`3000 ms`) | `00 00 00 00 00 00 00 00` |
-| **`0x641`** | I-Bus | 8 | **GMLAN USDT Diagnostic Response** (replies to `0x241`) | `01 7E 00 00 00 00 00 00` |
+| **`0x641`** | I-Bus | 8 | **GMLAN USDT Diagnostic Response** (I-Bus, replies to `0x241`) | `01 7E 00 00 00 00 00 00` |
+| **`0x645`** | P-Bus | 8 | **GMLAN USDT Diagnostic Response** (P-Bus, replies to `0x245`) | `01 7E 00 00 00 00 00 00` |
 | **`0x690` / `0x700`** | I-Bus | 8 / 8 | **ASCII Vehicle Identification Number (`VIN`)** chars 2–9 & 10–17 | `53 33 46 44 34 39 59 32` |
+| `0x745` | P-Bus | 8 | Extended P-Bus calibration / transport response (`0x0D01E4`) | `00 00 00 00 00 00 00 00` |
 
 ### 3.3 Complete Receive Matrix (`0x0D0782`)
 
 | CAN ID | Bus | Source | Role & Signals Consumed |
 | :--- | :---: | :--- | :--- |
-| **`0x090`** | I-Bus | **SLM / ISM** | Ignition Switch / Steering Column Lock state |
-| **`0x101`** | Dual | Tester | Functional GMLAN diagnostic broadcast (`0x28` Mute, `0x3E` Keep-Alive, `0x20` Resume) |
+| **`0x090`** | I-Bus | **ISM** | Ignition Switch Module state *(distinct from `CIM` LIN slave `SCL` & `726 SLM` Shift Lever Module)* |
+| **`0x101`** | Dual | Tester | Functional GMLAN diagnostic broadcast (`FE 01 28` Mute, `FE 01 3E` Keep-Alive, `FE 01 20` Resume) |
 | **`0x110` / `0x300` / `0x510`** | P-Bus | **Trionic 8** | Engine RPM, torque, fuel raw & coolant temp (bridged to I-Bus `0x108`/`0x170`/`0x535`) |
-| **`0x241`** | Dual | Tester | **Physical GMLAN Diagnostic Request to CIM** (ISO-TP) |
+| **`0x241`** | I-Bus | Tester | **Physical GMLAN Diagnostic Request to CIM (I-Bus)** (ISO-TP; replies on `0x641` / `0x541`) |
+| **`0x245`** | P-Bus | Tester | **Physical GMLAN Diagnostic Request to CIM (P-Bus)** (ISO-TP; replies on `0x645` / `0x545`) |
 | **`0x280` / `0x380`** | P-Bus | **ESP / ABS** | Wheel speeds (bridged to I-Bus `0x108` km/h×10) & ABS/ESP telltales (`0x091` / `0x210`) |
 | **`0x300` / `0x490` / `0x520`** | I-Bus | **BCM** | Exterior lighting, door-ajar/chimes, and master vehicle clock |
 | **`0x310`** | I-Bus | **ICM2** | ESP OFF button (`b1[0]` bridged to P-Bus), Service Reset (`b0[0]`), customizations |
@@ -153,7 +157,7 @@ Decoded from `0x0D53B2`–`0x0D54A0` and `0x0E1B54`–`0x0E1CC2`. Uses Big-Endia
 
 - **Bus Wake, VNMF (`0x621`) & Sleep Lifecycle:** On wake (key insertion, remote unlock, or door open), CIM sends HVWU (`0x100`), activates `0x621` (`01 ...` then `00 ...` every `3000 ms`), and broadcasts `0x060`.
 - **Sleep:** On key removal and settle, CIM sets `0x060` to `00 00` and halts `0x621` so all I-Bus modules enter sleep within **8 seconds**.
-- **GMLAN Diagnostics (`0x241` → `0x641` / `0x541`):** Responds to `0xA9` (`ReadDTC`) on `0x541` with `81 00 00 00 7E` when fault-free and honors functional `0x101` `0x28` / `0x20` bus silence commands.
+- **GMLAN Diagnostics (I-Bus `0x241` → `0x641` / `0x541`; P-Bus `0x245` → `0x645` / `0x545`):** Responds to `0xA9` (`ReadDTC`, `03 A9 81 10`) on `0x541` (I-Bus) / `0x545` (P-Bus) with `81 00 00 00 7E` when fault-free and honors functional `0x101` (`FE 01 28` / `FE 01 20`) bus silence commands.
 
 ---
 
@@ -198,18 +202,34 @@ extern void pbus_tx(uint16_t id, const uint8_t *data, uint8_t dlc);
 
 static inline void opencim_on_ibus_rx(opencim_t *c, uint16_t id,
                                       const uint8_t *d, uint8_t dlc) {
-    if (id == 0x101u && dlc >= 2u) {
-        if (d[1] == 0x28u) c->comm_muted = true;
-        if (d[1] == 0x20u) c->comm_muted = false;
-    } else if (id == 0x241u && dlc >= 2u && d[1] == 0xA9u) {
-        const uint8_t no_dtcs[5] = { 0x81u, 0x00u, 0x00u, 0x00u, 0x7Eu };
-        ibus_tx(0x541u, no_dtcs, 5u);
+    if (id == 0x101u && dlc >= 3u && d[0] == 0xFEu && (d[1] & 0xF0u) == 0x00u) {
+        if (d[2] == 0x28u) c->comm_muted = true;
+        if (d[2] == 0x20u) c->comm_muted = false;
+    } else if (id == 0x241u && dlc >= 2u && (d[0] & 0xF0u) == 0x00u) {
+        if (d[1] == 0x3Eu) {
+            const uint8_t tp[8] = { 0x01u, 0x7Eu, 0, 0, 0, 0, 0, 0 };
+            ibus_tx(0x641u, tp, 8u);
+        } else if (d[1] == 0xA9u) {
+            const uint8_t no_dtcs[5] = { 0x81u, 0x00u, 0x00u, 0x00u, 0x7Eu };
+            ibus_tx(0x541u, no_dtcs, 5u);
+        }
     }
 }
 
 static inline void opencim_on_pbus_rx(opencim_t *c, uint16_t id,
                                       const uint8_t *d, uint8_t dlc) {
-    if (id == 0x110u && dlc >= 3u) {
+    if (id == 0x101u && dlc >= 3u && d[0] == 0xFEu && (d[1] & 0xF0u) == 0x00u) {
+        if (d[2] == 0x28u) c->comm_muted = true;
+        if (d[2] == 0x20u) c->comm_muted = false;
+    } else if (id == 0x245u && dlc >= 2u && (d[0] & 0xF0u) == 0x00u) {
+        if (d[1] == 0x3Eu) {
+            const uint8_t tp[8] = { 0x01u, 0x7Eu, 0, 0, 0, 0, 0, 0 };
+            pbus_tx(0x645u, tp, 8u);
+        } else if (d[1] == 0xA9u) {
+            const uint8_t no_dtcs[5] = { 0x81u, 0x00u, 0x00u, 0x00u, 0x7Eu };
+            pbus_tx(0x545u, no_dtcs, 5u);
+        }
+    } else if (id == 0x110u && dlc >= 3u) {
         c->engine_rpm = (uint16_t)((d[1] << 8) | d[2]);
     } else if (id == 0x510u && dlc >= 2u) {
         c->coolant_c = (int16_t)d[1] - 40;
